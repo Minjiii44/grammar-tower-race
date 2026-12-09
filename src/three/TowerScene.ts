@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { RobloxAvatar, AvatarCustomization } from './RobloxAvatar';
+import { CartoonAvatar, AvatarCustomization } from './CartoonAvatar';
 import { CompetitorBot } from '../types/game';
 
 export interface TowerSceneConfig {
@@ -8,6 +8,15 @@ export interface TowerSceneConfig {
   avatarCustomization: AvatarCustomization;
   onLavaProximityChange?: (proximity: number) => void;
 }
+
+const CARTOON_PALETTE = [
+  0xff595e, // Coral Red
+  0xff924c, // Sunny Orange
+  0xffca3a, // Golden Yellow
+  0x8ac926, // Fresh Lime
+  0x1982c4, // Sky Blue
+  0x6a4c93  // Grape Violet
+];
 
 export class TowerScene {
   private container: HTMLDivElement;
@@ -21,13 +30,14 @@ export class TowerScene {
   private lastTime: number = 0;
 
   // Main Entities
-  public playerAvatar: RobloxAvatar;
-  public competitorAvatars: Map<string, RobloxAvatar> = new Map();
+  public playerAvatar: CartoonAvatar;
+  public competitorAvatars: Map<string, CartoonAvatar> = new Map();
   private competitorTowers: Map<string, THREE.Group> = new Map();
+  private competitorBlockCounts: Map<string, number> = new Map();
 
   // Player Tower
   public playerTowerGroup: THREE.Group;
-  private playerBlocks: THREE.Mesh[] = [];
+  private playerBlocks: THREE.Group[] = [];
 
   // Lava & Arena
   private lavaPlane: THREE.Mesh;
@@ -38,8 +48,8 @@ export class TowerScene {
   private emberData: { pos: THREE.Vector3; speed: number; rotSpeed: number }[] = [];
 
   // Lava physics
-  public lavaHeight: number = -2; // starts below ground level
-  public playerHeightMeters: number = 0; // blocks count * 2m
+  public lavaHeight: number = -4;
+  public playerHeightMeters: number = 2;
 
   // Camera tracking & shake
   private cameraTarget = new THREE.Vector3(0, 4, 0);
@@ -52,9 +62,12 @@ export class TowerScene {
   private onLavaProximityChange?: (proximity: number) => void;
 
   // Shared Geometries & Materials (reusable, zero GC)
-  private blockGeo: THREE.BoxGeometry;
-  private studGeo: THREE.CylinderGeometry;
-  private blockMat: THREE.MeshStandardMaterial;
+  private blockBodyGeo: THREE.BoxGeometry;
+  private blockRimGeo: THREE.BoxGeometry;
+  private cornerPillarGeo: THREE.CylinderGeometry;
+  private playerBlockMats: THREE.MeshStandardMaterial[];
+  private rimMat: THREE.MeshStandardMaterial;
+  private goldRimMat: THREE.MeshStandardMaterial;
   private botBlockMat: THREE.MeshStandardMaterial;
 
   constructor(config: TowerSceneConfig) {
@@ -91,8 +104,8 @@ export class TowerScene {
 
     // 3. Scene & Camera
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x180f1e); // Atmospheric deep volcanic twilight
-    this.scene.fog = new THREE.FogExp2(0x180f1e, 0.012);
+    this.scene.background = new THREE.Color(0x1a1330); // Stylized twilight violet sky
+    this.scene.fog = new THREE.FogExp2(0x1a1330, 0.011);
 
     this.camera = new THREE.PerspectiveCamera(58, width / height, 0.1, 400);
     this.camera.position.set(0, 10, 24);
@@ -102,10 +115,10 @@ export class TowerScene {
     this.scene.environment = this.pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
 
     // 5. Lighting
-    const hemiLight = new THREE.HemisphereLight(0x7fb5ff, 0x3d1a10, 0.7);
+    const hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x451a03, 0.85);
     this.scene.add(hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xffedd0, 1.3);
+    this.keyLight = new THREE.DirectionalLight(0xfff1d6, 1.35);
     this.keyLight.position.set(15, 30, 20);
     this.keyLight.castShadow = !this.isSoftwareGl;
     this.keyLight.shadow.mapSize.width = 1024;
@@ -125,26 +138,40 @@ export class TowerScene {
     this.lavaGlowLight.position.set(0, 0, 0);
     this.scene.add(this.lavaGlowLight);
 
-    // 6. Pre-allocate Shared Geometries & Materials
-    this.blockGeo = new THREE.BoxGeometry(4.2, 1.8, 4.2);
-    this.studGeo = new THREE.CylinderGeometry(0.42, 0.42, 0.22, 16);
+    // 6. Pre-allocate Shared Stylized Cartoon Tower Block Geometries & Materials
+    this.blockBodyGeo = new THREE.BoxGeometry(4.1, 1.54, 4.1);
+    this.blockRimGeo = new THREE.BoxGeometry(4.42, 0.28, 4.42);
+    this.cornerPillarGeo = new THREE.CylinderGeometry(0.24, 0.24, 1.54, 10);
 
-    // Player blocks: Vibrant Roblox Red with bright studs
-    this.blockMat = new THREE.MeshStandardMaterial({
-      color: 0xcc2233,
-      roughness: 0.35,
-      metalness: 0.1
+    this.playerBlockMats = CARTOON_PALETTE.map(
+      (hex) =>
+        new THREE.MeshStandardMaterial({
+          color: hex,
+          roughness: 0.45,
+          metalness: 0.05
+        })
+    );
+
+    this.rimMat = new THREE.MeshStandardMaterial({
+      color: 0xfef3c7, // Warm cream cartoon stone lip
+      roughness: 0.55,
+      metalness: 0.04
     });
 
-    // Bot competitor blocks: Vibrant Teal / Cobalt
+    this.goldRimMat = new THREE.MeshStandardMaterial({
+      color: 0xfbbf24, // Milestone golden lip every 10m!
+      roughness: 0.3,
+      metalness: 0.45
+    });
+
     this.botBlockMat = new THREE.MeshStandardMaterial({
-      color: 0x2266aa,
-      roughness: 0.4,
-      metalness: 0.1
+      color: 0x3b82f6,
+      roughness: 0.5,
+      metalness: 0.05
     });
 
-    // 7. Player Avatar
-    this.playerAvatar = new RobloxAvatar(config.avatarCustomization);
+    // 7. Player Cartoon Avatar
+    this.playerAvatar = new CartoonAvatar(config.avatarCustomization);
     this.playerAvatar.setPosition(0, 1.8, 0);
     this.scene.add(this.playerAvatar.group);
 
@@ -153,7 +180,7 @@ export class TowerScene {
     this.playerTowerGroup.position.set(0, 0, 0);
     this.scene.add(this.playerTowerGroup);
 
-    // Add base foundation block
+    // Add base foundation tier
     this.addPlayerBlock(0);
 
     // 9. Molten Lava Lake
@@ -161,8 +188,8 @@ export class TowerScene {
     this.lavaPlane.position.y = this.lavaHeight;
     this.scene.add(this.lavaPlane);
 
-    // 10. Volcanic Caldera Backdrop & Cliffs
-    this.buildVolcanicArena();
+    // 10. Stylized Volcanic Arena & Fluffy Sky Rings
+    this.buildCartoonArena();
 
     // 11. Rising Fire & Ember Particles
     this.emberParticles = this.createEmberParticles();
@@ -176,16 +203,15 @@ export class TowerScene {
     // 13. Window Resize Listener
     window.addEventListener('resize', this.onWindowResize);
 
-    // 14. Start Render Loop
+    // 14. Render initial frame immediately and start loop
     this.lastTime = performance.now();
+    this.updateSimulation(0.016);
+    this.renderer.render(this.scene, this.camera);
     this.tick();
   }
 
-  /**
-   * Procedural procedural lava plane with magma texture
-   */
   private createLavaPlane(): THREE.Mesh {
-    const geo = new THREE.PlaneGeometry(160, 160, 32, 32);
+    const geo = new THREE.PlaneGeometry(160, 160, 28, 28);
     geo.rotateX(-Math.PI / 2);
 
     const canvas = document.createElement('canvas');
@@ -193,22 +219,21 @@ export class TowerScene {
     canvas.height = 512;
     const ctx = canvas.getContext('2d')!;
 
-    // Magma gradient & noise
     const grad = ctx.createLinearGradient(0, 0, 512, 512);
-    grad.addColorStop(0, '#ff3300');
-    grad.addColorStop(0.3, '#ff7700');
-    grad.addColorStop(0.6, '#cc1100');
-    grad.addColorStop(1, '#ffaa00');
+    grad.addColorStop(0, '#ff4500');
+    grad.addColorStop(0.35, '#ff8800');
+    grad.addColorStop(0.7, '#d92600');
+    grad.addColorStop(1, '#ffbb00');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 512, 512);
 
-    // Dark cooling crust patches
-    ctx.fillStyle = '#440900';
-    for (let i = 0; i < 40; i++) {
-      ctx.beginPath();
+    // Stylized bubble rings in magma
+    for (let i = 0; i < 36; i++) {
       const x = Math.random() * 512;
       const y = Math.random() * 512;
-      const r = 15 + Math.random() * 35;
+      const r = 12 + Math.random() * 28;
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(255, 220, 80, 0.35)' : '#5c0e00';
+      ctx.beginPath();
       ctx.arc(x, y, r, 0, Math.PI * 2);
       ctx.fill();
     }
@@ -224,7 +249,7 @@ export class TowerScene {
       emissive: new THREE.Color(0xff4400),
       emissiveIntensity: 0.85,
       roughness: 0.7,
-      metalness: 0.2
+      metalness: 0.15
     });
 
     const mesh = new THREE.Mesh(geo, mat);
@@ -232,28 +257,24 @@ export class TowerScene {
     return mesh;
   }
 
-  /**
-   * Surrounding volcanic cliffs, pillars, and arena scenery
-   */
-  private buildVolcanicArena() {
+  private buildCartoonArena() {
     const arenaGroup = new THREE.Group();
 
-    // Dark basalt rock pillars encircling the tower pit
     const pillarMat = new THREE.MeshStandardMaterial({
-      color: 0x1f1824,
+      color: 0x2c2246,
       roughness: 0.85,
-      metalness: 0.1
+      metalness: 0.05
     });
 
     for (let i = 0; i < 14; i++) {
       const angle = (i / 14) * Math.PI * 2;
       const radius = 28 + (i % 3) * 4;
-      const height = 40 + Math.random() * 30;
-      const pillarGeo = new THREE.CylinderGeometry(2.5, 4.0, height, 6);
+      const height = 42 + (i % 4) * 9;
+      const pillarGeo = new THREE.CylinderGeometry(2.4, 3.8, height, 8);
       const pillar = new THREE.Mesh(pillarGeo, pillarMat);
       pillar.position.set(
         Math.cos(angle) * radius,
-        height / 2 - 10,
+        height / 2 - 12,
         Math.sin(angle) * radius
       );
       pillar.castShadow = !this.isSoftwareGl;
@@ -261,15 +282,14 @@ export class TowerScene {
       arenaGroup.add(pillar);
     }
 
-    // Sky clouds / atmospheric rings at higher altitudes
     const cloudMat = new THREE.MeshStandardMaterial({
-      color: 0x5a3e5c,
+      color: 0xc4b5fd,
       transparent: true,
-      opacity: 0.35,
+      opacity: 0.25,
       roughness: 0.9
     });
     for (let c = 0; c < 8; c++) {
-      const ringGeo = new THREE.TorusGeometry(35 + c * 3, 3, 6, 24);
+      const ringGeo = new THREE.TorusGeometry(35 + c * 3, 2.8, 8, 24);
       ringGeo.rotateX(Math.PI / 2);
       const cloud = new THREE.Mesh(ringGeo, cloudMat);
       cloud.position.y = 40 + c * 15;
@@ -279,15 +299,9 @@ export class TowerScene {
     this.scene.add(arenaGroup);
   }
 
-  /**
-   * Instanced Mesh for floating volcanic embers
-   */
   private createEmberParticles(): THREE.InstancedMesh {
     const geo = new THREE.DodecahedronGeometry(0.18);
-    const mat = new THREE.MeshBasicMaterial({
-      color: 0xffaa22,
-      wireframe: false
-    });
+    const mat = new THREE.MeshBasicMaterial({ color: 0xffb703 });
 
     const mesh = new THREE.InstancedMesh(geo, mat, this.emberCount);
     mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -313,10 +327,53 @@ export class TowerScene {
   }
 
   /**
-   * Spawns competitor bot towers
+   * Builds a stylized cartoon tower tier (colorful body + rounded corner columns + trim lip)
+   */
+  private createCartoonBlockGroup(heightIndex: number, isPlayer: boolean): THREE.Group {
+    const tier = new THREE.Group();
+    const yPos = heightIndex * 1.8;
+    tier.position.set(0, yPos, 0);
+
+    const bodyMat = isPlayer
+      ? this.playerBlockMats[heightIndex % this.playerBlockMats.length]
+      : this.botBlockMat;
+
+    const body = new THREE.Mesh(this.blockBodyGeo, bodyMat);
+    body.position.y = 0.77;
+    body.castShadow = !this.isSoftwareGl;
+    body.receiveShadow = !this.isSoftwareGl;
+    tier.add(body);
+
+    const isMilestone = heightIndex > 0 && heightIndex % 5 === 0;
+    const rim = new THREE.Mesh(this.blockRimGeo, isMilestone ? this.goldRimMat : this.rimMat);
+    rim.position.y = 1.66;
+    rim.castShadow = !this.isSoftwareGl;
+    rim.receiveShadow = !this.isSoftwareGl;
+    tier.add(rim);
+
+    // Stylized rounded corner posts on player blocks for cartoon silhouette
+    if (isPlayer) {
+      const cornerMat = isMilestone ? this.goldRimMat : this.rimMat;
+      const offsets = [
+        [-2.02, -2.02],
+        [2.02, -2.02],
+        [-2.02, 2.02],
+        [2.02, 2.02]
+      ];
+      offsets.forEach(([cx, cz]) => {
+        const post = new THREE.Mesh(this.cornerPillarGeo, cornerMat);
+        post.position.set(cx, 0.77, cz);
+        tier.add(post);
+      });
+    }
+
+    return tier;
+  }
+
+  /**
+   * Spawns competitor AI cartoon climber bots
    */
   public initCompetitors(bots: CompetitorBot[]) {
-    // Clear any previous competitor towers
     this.competitorAvatars.forEach((avatar) => {
       this.scene.remove(avatar.group);
       avatar.dispose();
@@ -327,12 +384,13 @@ export class TowerScene {
       this.scene.remove(tower);
     });
     this.competitorTowers.clear();
+    this.competitorBlockCounts.clear();
 
     const positions = [
-      { x: -6.5, z: 2 },
-      { x: 6.5, z: 2 },
-      { x: -13, z: 4 },
-      { x: 13, z: 4 }
+      { x: -6.8, z: 2 },
+      { x: 6.8, z: 2 },
+      { x: -13.2, z: 4 },
+      { x: 13.2, z: 4 }
     ];
 
     bots.forEach((bot, idx) => {
@@ -341,151 +399,78 @@ export class TowerScene {
       towerGroup.position.set(pos.x, 0, pos.z);
       this.scene.add(towerGroup);
       this.competitorTowers.set(bot.id, towerGroup);
+      this.competitorBlockCounts.set(bot.id, 0);
 
-      // Create base block
-      this.addBotBlock(bot.id, 0);
-
-      // Create bot avatar
-      const botAvatar = new RobloxAvatar({
+      const botAvatar = new CartoonAvatar({
         skinColor: bot.avatarColor,
-        torsoColor: bot.shirtColor,
-        legsColor: '#222233',
+        shirtColor: bot.shirtColor,
         hatType: bot.hatType
       });
       botAvatar.setPosition(pos.x, 1.8, pos.z);
       this.scene.add(botAvatar.group);
       this.competitorAvatars.set(bot.id, botAvatar);
+
+      this.addBotBlock(bot.id, 0);
     });
   }
 
   /**
-   * Spawns real remote multiplayer competitor towers
+   * Stacks blocks cleanly up to targetHeightMeters without gaps.
    */
-  public initMultiplayerCompetitors(players: { id: string; name: string; height: number; avatar: AvatarCustomization; isAlive: boolean }[], localPlayerId: string) {
-    this.competitorAvatars.forEach((avatar) => {
-      this.scene.remove(avatar.group);
-      avatar.dispose();
-    });
-    this.competitorAvatars.clear();
-
-    this.competitorTowers.forEach((tower) => {
-      this.scene.remove(tower);
-    });
-    this.competitorTowers.clear();
-
-    const otherPlayers = players.filter((p) => p.id !== localPlayerId);
-    const positions = [
-      { x: -6.5, z: 2 },
-      { x: 6.5, z: 2 },
-      { x: -13, z: 4 },
-      { x: 13, z: 4 },
-      { x: -19.5, z: 6 },
-      { x: 19.5, z: 6 }
-    ];
-
-    otherPlayers.forEach((player, idx) => {
-      const pos = positions[idx % positions.length];
-      const towerGroup = new THREE.Group();
-      towerGroup.position.set(pos.x, 0, pos.z);
-      this.scene.add(towerGroup);
-      this.competitorTowers.set(player.id, towerGroup);
-
-      const blockCount = Math.max(1, Math.floor(player.height / 2));
-      for (let h = 0; h < blockCount; h++) {
-        this.addBotBlock(player.id, h);
-      }
-
-      const avatar = new RobloxAvatar(player.avatar);
-      avatar.setPosition(pos.x, blockCount * 1.8, pos.z);
-      this.scene.add(avatar.group);
-      this.competitorAvatars.set(player.id, avatar);
-    });
+  public syncPlayerHeight(targetHeightMeters: number) {
+    const neededBlocks = Math.max(1, Math.floor(targetHeightMeters / 2));
+    while (this.playerBlocks.length < neededBlocks) {
+      this.addPlayerBlock(this.playerBlocks.length);
+    }
+    this.playerHeightMeters = targetHeightMeters;
   }
 
-  public triggerPlayerEliminated(playerId: string) {
-    const avatar = this.competitorAvatars.get(playerId);
-    if (avatar) avatar.triggerFall();
-  }
-
-  /**
-   * Adds a block with 4 Roblox studs to the player's tower
-   */
   public addPlayerBlock(heightIndex: number) {
-    const yPos = heightIndex * 1.8;
-    const blockMesh = new THREE.Mesh(this.blockGeo, this.blockMat);
-    blockMesh.position.set(0, yPos + 0.9, 0);
-    blockMesh.castShadow = !this.isSoftwareGl;
-    blockMesh.receiveShadow = !this.isSoftwareGl;
-
-    // Add 4 classic Roblox circular studs on top
-    const studOffsets = [
-      [-1.1, -1.1],
-      [1.1, -1.1],
-      [-1.1, 1.1],
-      [1.1, 1.1]
-    ];
-    studOffsets.forEach(([sx, sz]) => {
-      const stud = new THREE.Mesh(this.studGeo, this.blockMat);
-      stud.position.set(sx, 0.9 + 0.11, sz);
-      blockMesh.add(stud);
-    });
-
-    this.playerTowerGroup.add(blockMesh);
-    this.playerBlocks.push(blockMesh);
+    const blockGroup = this.createCartoonBlockGroup(heightIndex, true);
+    this.playerTowerGroup.add(blockGroup);
+    this.playerBlocks.push(blockGroup);
     this.playerHeightMeters = (heightIndex + 1) * 2;
 
-    // Move player avatar atop the newly added block
     if (this.playerAvatar) {
       this.playerAvatar.setPosition(0, (heightIndex + 1) * 1.8, 0);
-      this.playerAvatar.triggerJump();
+      if (heightIndex > 0) {
+        this.playerAvatar.triggerJump();
+      }
     }
 
-    // Trigger trauma camera shake
-    this.trauma = Math.min(this.trauma + 0.35, 1.0);
+    this.trauma = Math.min(this.trauma + 0.3, 1.0);
   }
 
-  /**
-   * Adds a block to a competitor's tower
-   */
+  public syncBotHeight(botId: string, targetHeightMeters: number) {
+    const current = this.competitorBlockCounts.get(botId) || 0;
+    const needed = Math.max(1, Math.floor(targetHeightMeters / 2));
+    for (let idx = current; idx < needed; idx++) {
+      this.addBotBlock(botId, idx);
+    }
+  }
+
   public addBotBlock(botId: string, heightIndex: number) {
     const tower = this.competitorTowers.get(botId);
     if (!tower) return;
 
-    const yPos = heightIndex * 1.8;
-    const blockMesh = new THREE.Mesh(this.blockGeo, this.botBlockMat);
-    blockMesh.position.set(0, yPos + 0.9, 0);
+    const blockGroup = this.createCartoonBlockGroup(heightIndex, false);
+    tower.add(blockGroup);
+    this.competitorBlockCounts.set(botId, heightIndex + 1);
 
-    const studOffsets = [
-      [-1.1, -1.1],
-      [1.1, -1.1],
-      [-1.1, 1.1],
-      [1.1, 1.1]
-    ];
-    studOffsets.forEach(([sx, sz]) => {
-      const stud = new THREE.Mesh(this.studGeo, this.botBlockMat);
-      stud.position.set(sx, 0.9 + 0.11, sz);
-      blockMesh.add(stud);
-    });
-
-    tower.add(blockMesh);
-
-    // Move bot avatar
     const avatar = this.competitorAvatars.get(botId);
     if (avatar) {
       avatar.setPosition(tower.position.x, (heightIndex + 1) * 1.8, tower.position.z);
-      avatar.triggerJump();
+      if (heightIndex > 0) {
+        avatar.triggerJump();
+      }
     }
   }
 
-  /**
-   * Updates lava elevation
-   */
   public setLavaHeight(height: number) {
     this.lavaHeight = height;
     this.lavaPlane.position.y = this.lavaHeight;
     this.lavaGlowLight.position.y = this.lavaHeight + 2;
 
-    // Proximity to player's feet (playerHeightMeters)
     const distanceToFeet = this.playerHeightMeters - this.lavaHeight;
     const proximity = Math.max(0, Math.min(1 - distanceToFeet / 12, 1));
     if (this.onLavaProximityChange) {
@@ -493,33 +478,38 @@ export class TowerScene {
     }
   }
 
-  /**
-   * Resets tower for new run
-   */
   public resetScene() {
-    // Clear all player blocks except base 0
     while (this.playerBlocks.length > 1) {
       const b = this.playerBlocks.pop()!;
       this.playerTowerGroup.remove(b);
     }
     this.playerHeightMeters = 2;
-    this.lavaHeight = -2;
-    this.lavaPlane.position.y = -2;
+    this.lavaHeight = -4;
+    this.lavaPlane.position.y = -4;
     this.playerAvatar.isFalling = false;
     this.playerAvatar.isCheering = false;
     this.playerAvatar.group.rotation.set(0, 0, 0);
     this.playerAvatar.setPosition(0, 1.8, 0);
     this.cameraTarget.set(0, 4, 0);
+
+    // Clear competitor towers when returning to title
+    this.competitorAvatars.forEach((avatar) => {
+      this.scene.remove(avatar.group);
+      avatar.dispose();
+    });
+    this.competitorAvatars.clear();
+    this.competitorTowers.forEach((tower) => {
+      this.scene.remove(tower);
+    });
+    this.competitorTowers.clear();
+    this.competitorBlockCounts.clear();
   }
 
-  /**
-   * Updates avatar skin or colors when customized in UI
-   */
   public updateAvatarCustomization(cust: AvatarCustomization) {
     const currentY = this.playerAvatar.group.position.y;
     this.scene.remove(this.playerAvatar.group);
     this.playerAvatar.dispose();
-    this.playerAvatar = new RobloxAvatar(cust);
+    this.playerAvatar = new CartoonAvatar(cust);
     this.playerAvatar.setPosition(0, currentY, 0);
     this.scene.add(this.playerAvatar.group);
   }
@@ -528,14 +518,13 @@ export class TowerScene {
     if (!this.container) return;
     const w = this.container.clientWidth;
     const h = this.container.clientHeight;
+    if (w <= 0 || h <= 0) return;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.renderer.render(this.scene, this.camera);
   };
 
-  /**
-   * Frame tick with clamped dt and software-WebGL safety
-   */
   private tick = () => {
     const now = performance.now();
     const rawDt = (now - this.lastTime) / 1000;
@@ -552,9 +541,6 @@ export class TowerScene {
     }
   };
 
-  /**
-   * Software-WebGL fence synchronization
-   */
   private afterDraw(cb: () => void) {
     const gl = this.renderer.getContext() as WebGL2RenderingContext;
     const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -571,22 +557,14 @@ export class TowerScene {
     this.animFrameId = window.setTimeout(poll, 5);
   }
 
-  /**
-   * Advances simulation, particles, camera tracking
-   */
   private updateSimulation(dt: number) {
-    // 1. Update player avatar animations
     this.playerAvatar.update(dt);
-
-    // 2. Update competitor bot avatar animations
     this.competitorAvatars.forEach((avatar) => avatar.update(dt));
 
-    // 3. Update floating ember particles
     const dummy = new THREE.Object3D();
     for (let i = 0; i < this.emberCount; i++) {
       const e = this.emberData[i];
       e.pos.y += e.speed * dt;
-      // Reset if risen too high above lava
       if (e.pos.y > this.lavaHeight + 35) {
         e.pos.y = this.lavaHeight + 0.5;
         e.pos.x = (Math.random() - 0.5) * 35;
@@ -601,30 +579,30 @@ export class TowerScene {
     }
     this.emberParticles.instanceMatrix.needsUpdate = true;
 
-    // 4. Camera control
     if (this.isTitleScreen) {
-      // Cinematic slow orbit around tower
-      this.titleOrbitAngle += dt * 0.25;
-      const radius = 22;
-      this.camera.position.x = Math.sin(this.titleOrbitAngle) * radius;
-      this.camera.position.z = Math.cos(this.titleOrbitAngle) * radius;
-      this.camera.position.y = 8 + Math.sin(this.titleOrbitAngle * 0.5) * 2;
-      this.camera.lookAt(0, 4, 0);
+      this.titleOrbitAngle += dt * 0.6;
+      const sway = Math.sin(this.titleOrbitAngle) * 0.42;
+      const isDesktop = (this.container?.clientWidth || window.innerWidth) >= 768;
+      const radius = isDesktop ? 11.5 : 13.5;
+      const targetX = isDesktop ? 2.5 : 0;
+      const targetY = isDesktop ? 2.6 : 1.8;
+
+      this.camera.position.x = targetX + Math.sin(sway) * radius;
+      this.camera.position.z = Math.cos(sway) * radius;
+      this.camera.position.y = 4.6 + Math.sin(this.titleOrbitAngle * 0.7) * 0.45;
+      this.camera.lookAt(targetX, targetY, 0);
     } else {
-      // Smooth tracking to follow player's tower top
       const targetY = this.playerAvatar.group.position.y + 2.5;
       this.cameraTarget.y = THREE.MathUtils.damp(this.cameraTarget.y, targetY, 4, dt);
       this.cameraTarget.x = THREE.MathUtils.damp(this.cameraTarget.x, 0, 4, dt);
       this.cameraTarget.z = THREE.MathUtils.damp(this.cameraTarget.z, 0, 4, dt);
 
-      // Desired camera position
       const desiredPos = new THREE.Vector3(
         this.cameraTarget.x + this.cameraOffset.x,
         this.cameraTarget.y + this.cameraOffset.y,
         this.cameraTarget.z + this.cameraOffset.z
       );
 
-      // Decay camera trauma shake
       if (this.trauma > 0) {
         this.trauma = Math.max(0, this.trauma - dt * 1.5);
         const shake = this.trauma * this.trauma;
@@ -638,7 +616,6 @@ export class TowerScene {
 
       this.camera.lookAt(this.cameraTarget.x, this.cameraTarget.y, this.cameraTarget.z);
 
-      // Move key light up as player climbs so shadows stay crisp
       this.keyLight.position.y = this.playerAvatar.group.position.y + 25;
       this.keyLight.target.position.y = this.playerAvatar.group.position.y;
       this.keyLight.target.updateMatrixWorld();
@@ -656,9 +633,12 @@ export class TowerScene {
     this.competitorAvatars.forEach((avatar) => avatar.dispose());
     this.competitorAvatars.clear();
 
-    this.blockGeo.dispose();
-    this.studGeo.dispose();
-    this.blockMat.dispose();
+    this.blockBodyGeo.dispose();
+    this.blockRimGeo.dispose();
+    this.cornerPillarGeo.dispose();
+    this.playerBlockMats.forEach((m) => m.dispose());
+    this.rimMat.dispose();
+    this.goldRimMat.dispose();
     this.botBlockMat.dispose();
 
     this.pmrem.dispose();

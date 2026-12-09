@@ -1,11 +1,12 @@
 import React from 'react';
-import { PlayerStats, GrammarCategory } from '../types/game';
-import { Flame, RotateCcw, Home, BookOpen, AlertTriangle } from 'lucide-react';
+import { PlayerStats, GrammarCategory, PlayerProgress } from '../types/game';
+import { Flame, RotateCcw, Home, BookOpen, Sparkles } from 'lucide-react';
 import { computeCategoryMastery } from '../game/rules';
 
 interface GameOverModalProps {
   stats: PlayerStats;
-  lavaHeight: number;
+  progress: PlayerProgress;
+  isNewHeightRecord: boolean;
   onTryAgain: () => void;
   onOpenStudyHub: () => void;
   onReturnTitle: () => void;
@@ -13,14 +14,16 @@ interface GameOverModalProps {
 
 export const GameOverModal: React.FC<GameOverModalProps> = ({
   stats,
-  lavaHeight,
+  progress,
+  isNewHeightRecord,
   onTryAgain,
   onOpenStudyHub,
   onReturnTitle
 }) => {
-  const accuracy = stats.totalAnswers > 0
-    ? Math.round((stats.correctAnswers / stats.totalAnswers) * 100)
-    : 0;
+  const accuracy =
+    stats.totalAnswers > 0
+      ? Math.round((stats.correctAnswers / stats.totalAnswers) * 100)
+      : 0;
 
   const categoryMastery = computeCategoryMastery(stats.categoryStats);
 
@@ -28,20 +31,27 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85">
       <div className="w-full max-w-lg bg-stone-900 border-2 border-red-600 rounded-3xl p-6 md:p-8 shadow-[0_20px_50px_rgba(255,50,0,0.5)] text-white relative">
         {/* Header */}
-        <div className="text-center mb-6">
+        <div className="text-center mb-5">
           <div className="inline-flex p-3 bg-gradient-to-br from-red-600 to-amber-600 rounded-2xl shadow-lg mb-3">
-            <Flame className="w-10 h-10 text-white animate-pulse" />
+            <Flame className="w-10 h-10 text-white" />
           </div>
+          {isNewHeightRecord && (
+            <div className="block mx-auto w-fit px-3 py-1 mb-2 bg-amber-400/20 border border-amber-300/60 rounded-lg text-xs font-black text-amber-300 uppercase tracking-wider">
+              <span className="inline-flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5" /> New Personal Best Height!
+              </span>
+            </div>
+          )}
           <h2 className="text-3xl font-black uppercase tracking-wider text-red-500 drop-shadow">
-            SIZZLED BY THE LAVA!
+            CAUGHT BY THE LAVA!
           </h2>
           <p className="text-stone-300 text-sm mt-1">
-            The rising boiling magma caught your tower at <span className="font-bold text-amber-400">{Math.round(stats.height)}m</span>!
+            You climbed <span className="font-bold text-amber-400">{Math.round(stats.height)}m</span> before the rising magma caught up!
           </p>
         </div>
 
         {/* Hero Stat Grid */}
-        <div className="grid grid-cols-3 gap-3 mb-6">
+        <div className="grid grid-cols-3 gap-3 mb-4">
           <div className="bg-black/60 border border-white/10 rounded-2xl p-3 text-center">
             <div className="text-[10px] font-bold uppercase text-stone-400">Height Reached</div>
             <div className="text-xl font-black text-amber-400 tabular-nums mt-1">
@@ -64,11 +74,27 @@ export const GameOverModal: React.FC<GameOverModalProps> = ({
           </div>
         </div>
 
-        {/* Academic Grammar Breakdown */}
+        {/* Saved Lifetime Progress Banner */}
+        <div className="bg-stone-800/80 border border-white/10 rounded-xl px-4 py-2.5 mb-5 flex items-center justify-between text-xs">
+          <div>
+            <span className="text-stone-400">All-Time Best: </span>
+            <span className="font-black text-amber-300 tabular-nums">{progress.highestOverallHeight}m</span>
+          </div>
+          <div>
+            <span className="text-stone-400">Lifetime Climbed: </span>
+            <span className="font-black text-white tabular-nums">{progress.totalMetersClimbed.toLocaleString()}m</span>
+          </div>
+          <div>
+            <span className="text-stone-400">Best Score: </span>
+            <span className="font-black text-emerald-300 tabular-nums">{progress.bestScore.toLocaleString()}</span>
+          </div>
+        </div>
+
+        {/* Grammar Performance Breakdown */}
         <div className="bg-black/50 border border-white/10 rounded-2xl p-4 mb-6">
           <div className="text-xs font-black uppercase text-amber-300 mb-2.5 flex justify-between items-center">
             <span>Grammar Performance Breakdown</span>
-            <span className="text-[10px] text-stone-400 font-normal">Review Your Weaknesses</span>
+            <span className="text-[10px] text-stone-400 font-normal">Saved to Profile</span>
           </div>
 
           <div className="space-y-2 max-h-32 overflow-y-auto pr-1">

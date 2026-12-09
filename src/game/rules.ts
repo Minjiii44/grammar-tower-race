@@ -55,7 +55,7 @@ export function calculateScore(
 
 /**
  * Determines how many blocks / meters of height the tower gains.
- * Base is 2 blocks. Fast answers and streaks give extra blocks (Roblox race boost!).
+ * Base is 2 blocks. Fast answers and streaks give extra blocks (speed climb boost!).
  */
 export function calculateBlockGain(streak: number, answerTimeSeconds: number): number {
   let blocks = 2; // Base +2m

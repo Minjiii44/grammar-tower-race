@@ -559,12 +559,12 @@ export const GRAMMAR_QUESTIONS: GrammarQuestion[] = [
 ];
 
 export const BOT_NAMES = [
-  'NoobMaster99',
-  'BaconHair_Pro',
-  'Builderman_99',
-  'SpeedyGrammar',
-  'Guest666',
-  'SparkleValkyrie',
-  'RobloxCoder',
-  'DogeAscender'
+  'SkyHopper',
+  'DashFox',
+  'SunnyClimber',
+  'CloudJumper',
+  'StarPanda',
+  'BreezeCat',
+  'CometOwl',
+  'PixelPenguin'
 ];

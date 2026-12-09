@@ -220,10 +220,10 @@ export const StudyHubModal: React.FC<StudyHubModalProps> = ({ onClose }) => {
             </div>
             <div>
               <h2 className="text-xl md:text-2xl font-black uppercase tracking-wider text-indigo-300">
-                FYP Grammar Study Hub
+                Grammar Study Hub
               </h2>
               <p className="text-xs text-stone-400">
-                Pedagogical Reference Guide & Rules for Tower Ascent
+                Rules, Examples & Practice Topics
               </p>
             </div>
           </div>
@@ -311,7 +311,7 @@ export const StudyHubModal: React.FC<StudyHubModalProps> = ({ onClose }) => {
             {/* Sample In-Game Tower Questions */}
             <div>
               <h4 className="text-xs font-black uppercase text-purple-300 tracking-wider mb-2.5">
-                Tower Question Previews ({relatedQuestions.length} in Question Bank)
+                Sample Tower Questions
               </h4>
               <div className="space-y-2">
                 {relatedQuestions.slice(0, 3).map((q) => (

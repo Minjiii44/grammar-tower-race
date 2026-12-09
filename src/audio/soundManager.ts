@@ -142,8 +142,7 @@ class SoundManager {
   }
 
   /**
-   * The iconic Roblox-style "OOF" sound synthesized purely through Web Audio!
-   * Pitch down formant with quick decay.
+   * Playful cartoon splash/bonk sound synthesized through Web Audio.
    */
   public playOofSound() {
     if (this.isMuted) return;

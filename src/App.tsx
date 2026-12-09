@@ -1,81 +1,83 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { TowerScene } from './three/TowerScene';
 import { TitleScreen } from './components/TitleScreen';
-import { GameplayHUD, HUDCompetitor } from './components/GameplayHUD';
+import { GameplayHUD } from './components/GameplayHUD';
 import { VictoryModal } from './components/VictoryModal';
 import { GameOverModal } from './components/GameOverModal';
 import { PauseModal } from './components/PauseModal';
 import { StudyHubModal } from './components/StudyHubModal';
-import { MultiplayerLobbyModal } from './components/MultiplayerLobbyModal';
 import { soundManager } from './audio/soundManager';
-import { multiplayerClient } from './utils/multiplayerClient';
 import {
+  AvatarCustomization,
+  CompetitorBot,
   GameMode,
   GrammarQuestion,
-  PlayerStats,
-  CompetitorBot
+  PlayerProgress,
+  PlayerStats
 } from './types/game';
-import { RoomState, ChatMessage } from './types/multiplayer';
-import { GRAMMAR_QUESTIONS, BOT_NAMES } from './data/grammarQuestions';
+import { UnlimitedQuestionStream } from './data/grammarGenerator';
 import {
-  checkAnswer,
-  calculateScore,
   calculateBlockGain,
   calculateLavaSpeed,
-  checkWinCondition,
-  checkLossCondition
+  calculateScore,
+  checkAnswer,
+  checkLossCondition,
+  checkWinCondition
 } from './game/rules';
-import { AvatarCustomization } from './three/RobloxAvatar';
+import { computeRacePlacement, createRaceBots, stepRaceBot } from './game/botAI';
+import {
+  createEmptyCategoryStats,
+  loadProgress,
+  recordRunResult,
+  resetProgress,
+  saveProgress,
+  updateLiveHeightPeak
+} from './utils/progressStorage';
 
 type GameState = 'title' | 'playing' | 'paused' | 'gameover';
 
 export default function App() {
   const canvasContainerRef = useRef<HTMLDivElement>(null);
   const towerSceneRef = useRef<TowerScene | null>(null);
+  const questionStreamRef = useRef<UnlimitedQuestionStream | null>(null);
+
+  // Persistent Saved Player Progress (localStorage)
+  const [progress, setProgress] = useState<PlayerProgress>(() => loadProgress());
+  const progressRef = useRef<PlayerProgress>(progress);
+  useEffect(() => {
+    progressRef.current = progress;
+  }, [progress]);
 
   // Game Lifecycle State
   const [gameState, setGameState] = useState<GameState>('title');
   const [gameMode, setGameMode] = useState<GameMode>('race');
   const [isStudyHubOpen, setIsStudyHubOpen] = useState(false);
-  const [isMultiplayerLobbyOpen, setIsMultiplayerLobbyOpen] = useState(false);
-  const [isMultiplayerActive, setIsMultiplayerActive] = useState(false);
-  const [multiplayerRoomState, setMultiplayerRoomState] = useState<RoomState | null>(null);
-  const [multiplayerChat, setMultiplayerChat] = useState<ChatMessage[]>([]);
-  const [playerName, setPlayerName] = useState('RobloxRacer');
-
   const [isMuted, setIsMuted] = useState(false);
   const [isVictory, setIsVictory] = useState(false);
+  const [isNewHeightRecord, setIsNewHeightRecord] = useState(false);
 
-  // Avatar Customization
-  const [avatarCustomization, setAvatarCustomization] = useState<AvatarCustomization>({
-    skinColor: '#FFD900', // Classic Roblox yellow
-    torsoColor: '#0055BF', // Classic blue shirt
-    legsColor: '#267326', // Classic green legs
-    hatType: 'noob'
-  });
+  // Avatar Customization (synced with saved progress)
+  const [avatarCustomization, setAvatarCustomization] = useState<AvatarCustomization>(
+    () => progress.avatar
+  );
 
-  // Current Question
-  const [questionIndex, setQuestionIndex] = useState(0);
-  const [questionList, setQuestionList] = useState<GrammarQuestion[]>([]);
-  const currentQuestion = questionList[questionIndex] || GRAMMAR_QUESTIONS[0];
+  // Current Question (drawn cleanly when a run starts)
+  const [questionNumber, setQuestionNumber] = useState(1);
+  const [currentQuestion, setCurrentQuestion] = useState<GrammarQuestion | null>(null);
 
-  // Run Stats
+  // Run Stats & Live Refs for stable simulation loop
   const [playerHeight, setPlayerHeight] = useState(2);
-  const [lavaHeight, setLavaHeight] = useState(-2);
+  const [lavaHeight, setLavaHeight] = useState(-4);
   const [score, setScore] = useState(0);
   const [streak, setStreak] = useState(0);
-  const [questionStartTime, setQuestionStartTime] = useState(performance.now());
-  const [runStartTime, setRunStartTime] = useState(performance.now());
+  const [competitors, setCompetitors] = useState<CompetitorBot[]>([]);
   const [finalTimeSeconds, setFinalTimeSeconds] = useState(0);
-
-  // Pedagogical Educational Feedback
   const [lastFeedback, setLastFeedback] = useState<{
     isCorrect: boolean;
     explanation: string;
     answer: string;
   } | null>(null);
 
-  // Player Mastery & Analytics
   const [playerStats, setPlayerStats] = useState<PlayerStats>({
     height: 2,
     targetHeight: 100,
@@ -84,25 +86,115 @@ export default function App() {
     maxStreak: 0,
     correctAnswers: 0,
     totalAnswers: 0,
-    categoryStats: {
-      'subject-verb': { correct: 0, total: 0 },
-      'verb-tenses': { correct: 0, total: 0 },
-      'homophones': { correct: 0, total: 0 },
-      'pronouns': { correct: 0, total: 0 },
-      'comparatives': { correct: 0, total: 0 },
-      'plurals': { correct: 0, total: 0 },
-      'prepositions': { correct: 0, total: 0 },
-      'apostrophes': { correct: 0, total: 0 }
-    }
+    categoryStats: createEmptyCategoryStats()
   });
 
-  // Competitor Bots (Solo Mode) or Live Players (Multiplayer)
-  const [competitors, setCompetitors] = useState<HUDCompetitor[]>([]);
+  // Refs synced for 100ms physics/bot loop without recreating interval
+  const playerHeightRef = useRef(2);
+  const lavaHeightRef = useRef(-4);
+  const scoreRef = useRef(0);
+  const streakRef = useRef(0);
+  const targetHeightRef = useRef(100);
+  const gameModeRef = useRef<GameMode>('race');
+  const runStartTimeRef = useRef(performance.now());
+  const questionStartTimeRef = useRef(performance.now());
+  const playerStatsRef = useRef<PlayerStats>(playerStats);
+  const runRecordedRef = useRef(false);
 
-  // Mirror gameState to document.body.dataset.state
   useEffect(() => {
     document.body.dataset.state = gameState;
   }, [gameState]);
+
+  const finishRun = useCallback((victory: boolean) => {
+    setGameState('gameover');
+    setIsVictory(victory);
+    const duration = Math.round((performance.now() - runStartTimeRef.current) / 1000);
+    setFinalTimeSeconds(duration);
+
+    if (!runRecordedRef.current && (gameModeRef.current === 'race' || gameModeRef.current === 'endless')) {
+      runRecordedRef.current = true;
+      const finalStats: PlayerStats = {
+        ...playerStatsRef.current,
+        height: playerHeightRef.current,
+        score: scoreRef.current
+      };
+      const { progress: updated, isNewHeightRecord: newRec } = recordRunResult(
+        progressRef.current,
+        gameModeRef.current,
+        finalStats,
+        victory
+      );
+      setProgress(updated);
+      progressRef.current = updated;
+      setIsNewHeightRecord(newRec);
+    }
+
+    if (victory) {
+      soundManager.playVictoryFanfare();
+      towerSceneRef.current?.playerAvatar.triggerCheer();
+    } else {
+      soundManager.playOofSound();
+      towerSceneRef.current?.playerAvatar.triggerFall();
+    }
+  }, []);
+
+  const startNewRun = useCallback((mode: GameMode = 'race') => {
+    const chosenMode: 'race' | 'endless' = mode === 'endless' ? 'endless' : 'race';
+    const target = chosenMode === 'race' ? 100 : 999999;
+
+    // Fresh unlimited procedural + curated question stream
+    const stream = new UnlimitedQuestionStream(progressRef.current.selectedDifficulty);
+    questionStreamRef.current = stream;
+    setCurrentQuestion(stream.next());
+    setQuestionNumber(1);
+
+    const now = performance.now();
+    runStartTimeRef.current = now;
+    questionStartTimeRef.current = now;
+    runRecordedRef.current = false;
+
+    playerHeightRef.current = 2;
+    lavaHeightRef.current = -4;
+    scoreRef.current = 0;
+    streakRef.current = 0;
+    targetHeightRef.current = target;
+    gameModeRef.current = chosenMode;
+
+    const freshStats: PlayerStats = {
+      height: 2,
+      targetHeight: target,
+      score: 0,
+      streak: 0,
+      maxStreak: 0,
+      correctAnswers: 0,
+      totalAnswers: 0,
+      categoryStats: createEmptyCategoryStats()
+    };
+    playerStatsRef.current = freshStats;
+
+    setGameMode(chosenMode);
+    setGameState('playing');
+    setIsVictory(false);
+    setIsNewHeightRecord(false);
+    setLastFeedback(null);
+    setPlayerHeight(2);
+    setLavaHeight(-4);
+    setScore(0);
+    setStreak(0);
+    setPlayerStats(freshStats);
+
+    // Spawn clever rival bots in 100m Race mode
+    const bots: CompetitorBot[] = chosenMode === 'race' ? createRaceBots(now) : [];
+    setCompetitors(bots);
+
+    if (towerSceneRef.current) {
+      towerSceneRef.current.isTitleScreen = false;
+      towerSceneRef.current.resetScene();
+      if (bots.length > 0) {
+        towerSceneRef.current.initCompetitors(bots);
+      }
+    }
+  }, []);
 
   // Mount 3D Three.js TowerScene once
   useEffect(() => {
@@ -110,378 +202,228 @@ export default function App() {
 
     const scene = new TowerScene({
       container: canvasContainerRef.current,
-      avatarCustomization,
+      avatarCustomization: progressRef.current.avatar,
       onLavaProximityChange: (proximity) => {
         soundManager.updateLavaRumble(proximity);
       }
     });
-
     towerSceneRef.current = scene;
 
-    // Shuffle questions
-    const shuffled = [...GRAMMAR_QUESTIONS].sort(() => Math.random() - 0.5);
-    setQuestionList(shuffled);
-
-    // Check for ?autostart=1 query param (ultra-mode testability requirement)
     const urlParams = new URLSearchParams(window.location.search);
     if (urlParams.get('autostart') === '1') {
       setTimeout(() => {
-        handleStartSoloGame('race');
-      }, 100);
+        startNewRun('race');
+      }, 120);
     }
 
     return () => {
       scene.dispose();
       soundManager.dispose();
-      multiplayerClient.disconnect();
       towerSceneRef.current = null;
     };
-  }, []);
+  }, [startNewRun]);
 
-  // Wire WebSocket Multiplayer Events
+  // Stable 100ms Simulation Loop (Lava rise + fair AI bots + Win/Loss)
   useEffect(() => {
-    const offAscended = multiplayerClient.on('player_ascended', (data) => {
-      if (data.playerId !== multiplayerClient.playerId) {
-        soundManager.playBlockSlam(data.streak);
-        if (towerSceneRef.current) {
-          const heightIndex = Math.floor(data.height / 2) - 1;
-          towerSceneRef.current.addBotBlock(data.playerId, heightIndex);
-        }
-        setCompetitors((prev) =>
-          prev.map((c) =>
-            c.id === data.playerId ? { ...c, height: data.height } : c
-          )
-        );
-      }
-    });
-
-    const offEliminated = multiplayerClient.on('player_eliminated', (data) => {
-      if (data.playerId !== multiplayerClient.playerId) {
-        soundManager.playOofSound();
-        if (towerSceneRef.current) {
-          towerSceneRef.current.triggerPlayerEliminated(data.playerId);
-        }
-        setCompetitors((prev) =>
-          prev.map((c) =>
-            c.id === data.playerId ? { ...c, isAlive: false } : c
-          )
-        );
-      } else {
-        handleGameOver(false);
-      }
-    });
-
-    const offTick = multiplayerClient.on('room_tick', (data) => {
-      if (isMultiplayerActive) {
-        setLavaHeight(data.lavaHeight);
-        if (towerSceneRef.current) {
-          towerSceneRef.current.setLavaHeight(data.lavaHeight);
-        }
-        if (data.players) {
-          const others = data.players.filter(
-            (p: { id: string }) => p.id !== multiplayerClient.playerId
-          );
-          setCompetitors(others);
-        }
-      }
-    });
-
-    const offGameOver = multiplayerClient.on('game_over', (data) => {
-      const isMeWinner = data.winnerId === multiplayerClient.playerId;
-      handleGameOver(isMeWinner);
-    });
-
-    const offChat = multiplayerClient.on('chat_message', (data) => {
-      setMultiplayerChat((prev) => [...prev.slice(-10), data.message]);
-    });
-
-    return () => {
-      offAscended();
-      offEliminated();
-      offTick();
-      offGameOver();
-      offChat();
-    };
-  }, [isMultiplayerActive]);
-
-  // Update avatar customization in scene
-  const handleUpdateAvatar = (newCust: AvatarCustomization) => {
-    setAvatarCustomization(newCust);
-    if (towerSceneRef.current) {
-      towerSceneRef.current.updateAvatarCustomization(newCust);
-    }
-  };
-
-  // Start Solo Game Handler
-  const handleStartSoloGame = (mode: GameMode = 'race') => {
-    setIsMultiplayerActive(false);
-    setGameMode(mode);
-    setGameState('playing');
-    setIsVictory(false);
-    setLastFeedback(null);
-    setPlayerHeight(2);
-    setLavaHeight(-2);
-    setScore(0);
-    setStreak(0);
-    setQuestionIndex(0);
-
-    const now = performance.now();
-    setRunStartTime(now);
-    setQuestionStartTime(now);
-
-    // Initialize 4 AI Competitor Bots
-    const hats: AvatarCustomization['hatType'][] = ['bacon', 'crown', 'valk', 'fedora'];
-    const shirts = ['#0088cc', '#ff3366', '#ffaa00', '#9933cc'];
-    const bots: CompetitorBot[] = BOT_NAMES.slice(0, 4).map((name, i) => ({
-      id: `bot-${i}`,
-      name,
-      avatarColor: '#FFD900',
-      shirtColor: shirts[i],
-      hatType: hats[i],
-      height: 2,
-      speedMultiplier: 0.85 + Math.random() * 0.35,
-      accuracy: 0.8 + Math.random() * 0.15,
-      isAlive: true,
-      lastAnswerTime: now
-    }));
-    setCompetitors(bots);
-
-    // Reset Three.js Scene
-    if (towerSceneRef.current) {
-      towerSceneRef.current.isTitleScreen = false;
-      towerSceneRef.current.resetScene();
-      towerSceneRef.current.initCompetitors(bots);
-    }
-
-    resetPlayerStats(mode === 'race' ? 100 : 9999);
-  };
-
-  // Start Multiplayer Game Handler (triggered by MultiplayerLobby countdown)
-  const handleStartMultiplayerGame = (roomState: RoomState) => {
-    setIsMultiplayerLobbyOpen(false);
-    setIsMultiplayerActive(true);
-    setMultiplayerRoomState(roomState);
-    setGameMode('race');
-    setGameState('playing');
-    setIsVictory(false);
-    setLastFeedback(null);
-    setPlayerHeight(2);
-    setLavaHeight(roomState.lavaHeight);
-    setScore(0);
-    setStreak(0);
-    setQuestionIndex(0);
-
-    const now = performance.now();
-    setRunStartTime(now);
-    setQuestionStartTime(now);
-
-    const otherPlayers = roomState.players.filter(
-      (p) => p.id !== multiplayerClient.playerId
-    );
-    setCompetitors(otherPlayers);
-
-    // Setup 3D Scene with real other players' towers
-    if (towerSceneRef.current) {
-      towerSceneRef.current.isTitleScreen = false;
-      towerSceneRef.current.resetScene();
-      towerSceneRef.current.initMultiplayerCompetitors(
-        roomState.players,
-        multiplayerClient.playerId
-      );
-    }
-
-    resetPlayerStats(roomState.targetHeight || 100);
-  };
-
-  const resetPlayerStats = (targetHeight: number) => {
-    setPlayerStats({
-      height: 2,
-      targetHeight,
-      score: 0,
-      streak: 0,
-      maxStreak: 0,
-      correctAnswers: 0,
-      totalAnswers: 0,
-      categoryStats: {
-        'subject-verb': { correct: 0, total: 0 },
-        'verb-tenses': { correct: 0, total: 0 },
-        'homophones': { correct: 0, total: 0 },
-        'pronouns': { correct: 0, total: 0 },
-        'comparatives': { correct: 0, total: 0 },
-        'plurals': { correct: 0, total: 0 },
-        'prepositions': { correct: 0, total: 0 },
-        'apostrophes': { correct: 0, total: 0 }
-      }
-    });
-  };
-
-  // Solo Simulation Loop (Only active when NOT in multiplayer)
-  useEffect(() => {
-    if (gameState !== 'playing' || isMultiplayerActive) return;
+    if (gameState !== 'playing') return;
 
     const interval = setInterval(() => {
       const now = performance.now();
-      const elapsedRunSeconds = (now - runStartTime) / 1000;
+      const elapsedRunSeconds = (now - runStartTimeRef.current) / 1000;
+      const mode = gameModeRef.current;
 
-      // Calculate lava rising
-      const speed = calculateLavaSpeed(elapsedRunSeconds, playerHeight, gameMode);
-      const dt = 0.1;
-      const newLavaY = lavaHeight + speed * dt;
+      const speed = calculateLavaSpeed(elapsedRunSeconds, playerHeightRef.current, mode);
+      const newLavaY = lavaHeightRef.current + speed * 0.1;
+      lavaHeightRef.current = newLavaY;
       setLavaHeight(newLavaY);
 
       if (towerSceneRef.current) {
         towerSceneRef.current.setLavaHeight(newLavaY);
       }
 
-      // Check Loss
-      if (checkLossCondition(playerHeight, newLavaY, gameMode)) {
-        handleGameOver(false);
+      if (checkLossCondition(playerHeightRef.current, newLavaY, mode)) {
+        finishRun(false);
         return;
       }
 
-      // Check Win
-      if (checkWinCondition(playerHeight, playerStats.targetHeight, gameMode)) {
-        handleGameOver(true);
+      if (checkWinCondition(playerHeightRef.current, targetHeightRef.current, mode)) {
+        finishRun(true);
         return;
       }
 
-      // Simulate AI Bots
-      setCompetitors((prevBots) => {
-        return prevBots.map((bot) => {
-          if (bot.isAlive === false) return bot;
+      if (mode === 'race') {
+        setCompetitors((prevBots) =>
+          prevBots.map((bot) => {
+            const { bot: updatedBot, event } = stepRaceBot(bot, {
+              nowMs: now,
+              playerHeight: playerHeightRef.current,
+              lavaHeight: newLavaY,
+              targetHeight: targetHeightRef.current
+            });
 
-          if (newLavaY >= bot.height) {
-            const avatar = towerSceneRef.current?.competitorAvatars.get(bot.id);
-            if (avatar) avatar.triggerFall();
-            return { ...bot, isAlive: false };
-          }
-
-          const botSpeed = 1.0;
-          const intervalBetweenAnswers = (4.8 / botSpeed) * 1000;
-          if (Math.random() < 0.25) {
-            let newHeight = bot.height + 2;
-            if (towerSceneRef.current) {
-              const heightIndex = Math.floor(newHeight / 2) - 1;
-              towerSceneRef.current.addBotBlock(bot.id, heightIndex);
+            if (event === 'fell') {
+              towerSceneRef.current?.competitorAvatars.get(bot.id)?.triggerFall();
+            } else if (event === 'climbed' || event === 'finished') {
+              towerSceneRef.current?.syncBotHeight(updatedBot.id, updatedBot.height);
+              if (event === 'finished') {
+                towerSceneRef.current?.competitorAvatars.get(updatedBot.id)?.triggerCheer();
+              }
             }
-            return {
-              ...bot,
-              height: newHeight
-            };
-          }
-          return bot;
-        });
-      });
+
+            return updatedBot;
+          })
+        );
+      }
     }, 100);
 
     return () => clearInterval(interval);
-  }, [gameState, isMultiplayerActive, lavaHeight, playerHeight, runStartTime, gameMode, playerStats.targetHeight]);
+  }, [gameState, finishRun]);
 
-  // Answer Submission Handler
-  const handleSubmitAnswer = (rawAnswer: string) => {
-    if (gameState !== 'playing') return;
+  const handleUpdateAvatar = (newCust: AvatarCustomization) => {
+    setAvatarCustomization(newCust);
+    const nextProgress = saveProgress({ ...progressRef.current, avatar: newCust });
+    setProgress(nextProgress);
+    progressRef.current = nextProgress;
+    towerSceneRef.current?.updateAvatarCustomization(newCust);
+  };
+
+  const handleChangeDifficulty = (diff: PlayerProgress['selectedDifficulty']) => {
+    const nextProgress = saveProgress({ ...progressRef.current, selectedDifficulty: diff });
+    setProgress(nextProgress);
+    progressRef.current = nextProgress;
+  };
+
+  const handleResetProgress = () => {
+    const fresh = resetProgress();
+    const preserved = saveProgress({
+      ...fresh,
+      avatar: avatarCustomization,
+      selectedDifficulty: progressRef.current.selectedDifficulty
+    });
+    setProgress(preserved);
+    progressRef.current = preserved;
+  };
+
+  const handleSubmitAnswer = useCallback((rawAnswer: string) => {
+    if (gameState !== 'playing' || !currentQuestion) return;
 
     const now = performance.now();
-    const answerTimeSeconds = (now - questionStartTime) / 1000;
+    const answerTimeSeconds = (now - questionStartTimeRef.current) / 1000;
     const isCorrect = checkAnswer(currentQuestion, rawAnswer);
 
-    // If multiplayer, submit to authoritative server
-    if (isMultiplayerActive) {
-      multiplayerClient.submitAnswer(currentQuestion.id, rawAnswer, answerTimeSeconds);
-    }
-
-    // Update feedback toast
     setLastFeedback({
       isCorrect,
       explanation: currentQuestion.ruleExplanation,
       answer: currentQuestion.answer
     });
 
-    // Update Stats
     const cat = currentQuestion.category;
-    setPlayerStats((prev) => {
-      const currentCat = prev.categoryStats[cat] || { correct: 0, total: 0 };
-      const newStreak = isCorrect ? prev.streak + 1 : 0;
-      return {
-        ...prev,
-        streak: newStreak,
-        maxStreak: Math.max(prev.maxStreak, newStreak),
-        correctAnswers: prev.correctAnswers + (isCorrect ? 1 : 0),
-        totalAnswers: prev.totalAnswers + 1,
-        categoryStats: {
-          ...prev.categoryStats,
-          [cat]: {
-            correct: currentCat.correct + (isCorrect ? 1 : 0),
-            total: currentCat.total + 1
-          }
-        }
-      };
-    });
+    const prevStats = playerStatsRef.current;
+    const currentCat = prevStats.categoryStats[cat] || { correct: 0, total: 0 };
+    const nextStreak = isCorrect ? streakRef.current + 1 : 0;
+
+    let nextScore = scoreRef.current;
+    let nextHeight = playerHeightRef.current;
 
     if (isCorrect) {
-      const newStreak = streak + 1;
-      setStreak(newStreak);
+      const points = calculateScore(100, nextStreak, currentQuestion.difficulty, answerTimeSeconds);
+      nextScore += points;
 
-      const points = calculateScore(100, newStreak, currentQuestion.difficulty, answerTimeSeconds);
-      setScore((s) => s + points);
+      const blocksGained = calculateBlockGain(nextStreak, answerTimeSeconds);
+      nextHeight += blocksGained;
 
-      const blocksGained = calculateBlockGain(newStreak, answerTimeSeconds);
-      const newHeight = playerHeight + blocksGained;
-      setPlayerHeight(newHeight);
+      streakRef.current = nextStreak;
+      scoreRef.current = nextScore;
+      playerHeightRef.current = nextHeight;
 
-      soundManager.playBlockSlam(newStreak);
-      soundManager.playCorrectChime(newStreak);
+      setStreak(nextStreak);
+      setScore(nextScore);
+      setPlayerHeight(nextHeight);
 
-      if (towerSceneRef.current) {
-        const heightIndex = Math.floor(newHeight / 2) - 1;
-        towerSceneRef.current.addPlayerBlock(heightIndex);
-      }
+      soundManager.playBlockSlam(nextStreak);
+      soundManager.playCorrectChime(nextStreak);
 
-      if (!isMultiplayerActive && checkWinCondition(newHeight, playerStats.targetHeight, gameMode)) {
-        handleGameOver(true);
-        return;
+      towerSceneRef.current?.syncPlayerHeight(nextHeight);
+
+      // Persist peak height immediately so progress is saved live
+      if (gameModeRef.current === 'race' || gameModeRef.current === 'endless') {
+        const { progress: updatedPeak, isNewRecord } = updateLiveHeightPeak(
+          progressRef.current,
+          gameModeRef.current,
+          nextHeight
+        );
+        if (updatedPeak !== progressRef.current) {
+          setProgress(updatedPeak);
+          progressRef.current = updatedPeak;
+        }
+        if (isNewRecord) {
+          setIsNewHeightRecord(true);
+        }
       }
     } else {
+      streakRef.current = 0;
       setStreak(0);
       soundManager.playWrongBuzz();
     }
 
-    // Advance to next question
-    setQuestionIndex((prev) => (prev + 1) % questionList.length);
-    setQuestionStartTime(performance.now());
-  };
-
-  // Game Over / Victory Trigger
-  const handleGameOver = (victory: boolean) => {
-    setGameState('gameover');
-    setIsVictory(victory);
-    const duration = Math.round((performance.now() - runStartTime) / 1000);
-    setFinalTimeSeconds(duration);
-
-    if (victory) {
-      soundManager.playVictoryFanfare();
-      if (towerSceneRef.current) {
-        towerSceneRef.current.playerAvatar.triggerCheer();
+    const updatedStats: PlayerStats = {
+      ...prevStats,
+      height: nextHeight,
+      score: nextScore,
+      streak: nextStreak,
+      maxStreak: Math.max(prevStats.maxStreak, nextStreak),
+      correctAnswers: prevStats.correctAnswers + (isCorrect ? 1 : 0),
+      totalAnswers: prevStats.totalAnswers + 1,
+      categoryStats: {
+        ...prevStats.categoryStats,
+        [cat]: {
+          correct: currentCat.correct + (isCorrect ? 1 : 0),
+          total: currentCat.total + 1
+        }
       }
-    } else {
-      soundManager.playOofSound();
-      if (towerSceneRef.current) {
-        towerSceneRef.current.playerAvatar.triggerFall();
-      }
+    };
+    playerStatsRef.current = updatedStats;
+    setPlayerStats(updatedStats);
+
+    if (isCorrect && checkWinCondition(nextHeight, targetHeightRef.current, gameModeRef.current)) {
+      finishRun(true);
+      return;
     }
-  };
 
-  const handleToggleMute = () => {
-    const next = !isMuted;
-    setIsMuted(next);
-    soundManager.setMuted(next);
-  };
+    // Stream next randomized question
+    if (questionStreamRef.current) {
+      setCurrentQuestion(questionStreamRef.current.next());
+    }
+    setQuestionNumber((n) => n + 1);
+    questionStartTimeRef.current = performance.now();
+  }, [currentQuestion, gameState, finishRun]);
+
+  const handleToggleMute = useCallback(() => {
+    setIsMuted((prev) => {
+      const next = !prev;
+      soundManager.setMuted(next);
+      return next;
+    });
+  }, []);
 
   const handleReturnTitle = () => {
-    if (isMultiplayerActive) {
-      multiplayerClient.leaveRoom();
-      setIsMultiplayerActive(false);
+    // Save partial climb if player answered at least one question before exiting from Pause
+    if (
+      !runRecordedRef.current &&
+      playerStatsRef.current.totalAnswers > 0 &&
+      (gameModeRef.current === 'race' || gameModeRef.current === 'endless')
+    ) {
+      runRecordedRef.current = true;
+      const { progress: updated } = recordRunResult(
+        progressRef.current,
+        gameModeRef.current,
+        { ...playerStatsRef.current, height: playerHeightRef.current, score: scoreRef.current },
+        false
+      );
+      setProgress(updated);
+      progressRef.current = updated;
     }
+
     setGameState('title');
     if (towerSceneRef.current) {
       towerSceneRef.current.isTitleScreen = true;
@@ -489,40 +431,38 @@ export default function App() {
     }
   };
 
-  const handleSendChat = (text: string) => {
-    if (isMultiplayerActive) {
-      multiplayerClient.sendChat(text);
-    }
-  };
-
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-black select-none font-sans">
-      {/* 3D WebGL Canvas Mount (Isolated from React DOM state) */}
+      {/* 3D WebGL Canvas Mount */}
       <div
         ref={canvasContainerRef}
         data-testid="threejs-canvas"
         className="absolute inset-0 w-full h-full z-0 pointer-events-auto"
       />
 
-      {/* Title Screen View */}
+      {/* Title Screen */}
       {gameState === 'title' && (
         <TitleScreen
-          onStartGame={handleStartSoloGame}
+          onStartGame={startNewRun}
           avatarCustomization={avatarCustomization}
           onUpdateAvatar={handleUpdateAvatar}
+          progress={progress}
+          onChangeDifficulty={handleChangeDifficulty}
+          onResetProgress={handleResetProgress}
           isMuted={isMuted}
           onToggleMute={handleToggleMute}
           onOpenStudyHub={() => setIsStudyHubOpen(true)}
-          onOpenMultiplayer={() => setIsMultiplayerLobbyOpen(true)}
         />
       )}
 
       {/* Playing HUD */}
-      {gameState === 'playing' && (
+      {gameState === 'playing' && currentQuestion && (
         <GameplayHUD
           currentQuestion={currentQuestion}
+          questionNumber={questionNumber}
           onSubmitAnswer={handleSubmitAnswer}
           playerHeight={playerHeight}
+          bestHeight={progress.highestOverallHeight}
           targetHeight={playerStats.targetHeight}
           lavaHeight={lavaHeight}
           score={score}
@@ -533,9 +473,6 @@ export default function App() {
           onToggleMute={handleToggleMute}
           onPause={() => setGameState('paused')}
           lastFeedback={lastFeedback}
-          isMultiplayer={isMultiplayerActive}
-          onSendChat={handleSendChat}
-          recentChat={multiplayerChat}
         />
       )}
 
@@ -543,7 +480,7 @@ export default function App() {
       {gameState === 'paused' && (
         <PauseModal
           onResume={() => setGameState('playing')}
-          onRestart={() => handleStartSoloGame(gameMode)}
+          onRestart={() => startNewRun(gameMode)}
           onOpenStudyHub={() => setIsStudyHubOpen(true)}
           onReturnTitle={handleReturnTitle}
           isMuted={isMuted}
@@ -556,7 +493,14 @@ export default function App() {
         <VictoryModal
           stats={{ ...playerStats, height: playerHeight, score }}
           timeSeconds={finalTimeSeconds}
-          onPlayAgain={() => (isMultiplayerActive ? setIsMultiplayerLobbyOpen(true) : handleStartSoloGame(gameMode))}
+          progress={progress}
+          isNewHeightRecord={isNewHeightRecord}
+          racePlacement={
+            gameMode === 'race' && competitors.length > 0
+              ? computeRacePlacement(playerHeight, competitors)
+              : null
+          }
+          onPlayAgain={() => startNewRun(gameMode)}
           onOpenStudyHub={() => setIsStudyHubOpen(true)}
           onReturnTitle={handleReturnTitle}
         />
@@ -565,26 +509,16 @@ export default function App() {
       {gameState === 'gameover' && !isVictory && (
         <GameOverModal
           stats={{ ...playerStats, height: playerHeight, score }}
-          lavaHeight={lavaHeight}
-          onTryAgain={() => (isMultiplayerActive ? setIsMultiplayerLobbyOpen(true) : handleStartSoloGame(gameMode))}
+          progress={progress}
+          isNewHeightRecord={isNewHeightRecord}
+          onTryAgain={() => startNewRun(gameMode)}
           onOpenStudyHub={() => setIsStudyHubOpen(true)}
           onReturnTitle={handleReturnTitle}
         />
       )}
 
-      {/* FYP Grammar Study Hub Modal */}
+      {/* Grammar Study Hub Modal */}
       {isStudyHubOpen && <StudyHubModal onClose={() => setIsStudyHubOpen(false)} />}
-
-      {/* Real-Time Multiplayer Lobby Modal */}
-      {isMultiplayerLobbyOpen && (
-        <MultiplayerLobbyModal
-          playerName={playerName}
-          onUpdatePlayerName={setPlayerName}
-          avatarCustomization={avatarCustomization}
-          onStartMultiplayerGame={handleStartMultiplayerGame}
-          onClose={() => setIsMultiplayerLobbyOpen(false)}
-        />
-      )}
     </main>
   );
 }
